@@ -12,7 +12,7 @@ for (const [n, d] of [["role", "TEXT NOT NULL DEFAULT 'user'"], ["display_name",
   if (!cols.includes(n)) db.exec(`ALTER TABLE users ADD COLUMN ${n} ${d}`);
 if (!db.prepare("PRAGMA table_info(letters)").all().some(c => c.name === "is_public"))
   db.exec("ALTER TABLE letters ADD COLUMN is_public INTEGER NOT NULL DEFAULT 1");  // surat lama tetap terlihat semua pengguna
-for (const [n, d] of [["jenis", "TEXT"], ["no_urut", "INTEGER"], ["nomor_manual", "INTEGER NOT NULL DEFAULT 0"], ["klas", "TEXT"], ["tujuan", "TEXT NOT NULL DEFAULT ''"]])
+for (const [n, d] of [["jenis", "TEXT"], ["no_urut", "INTEGER"], ["nomor_manual", "INTEGER NOT NULL DEFAULT 0"], ["klas", "TEXT"], ["kode", "TEXT"], ["tujuan", "TEXT NOT NULL DEFAULT ''"]])
   if (!db.prepare("PRAGMA table_info(letters)").all().some(c => c.name === n)) db.exec(`ALTER TABLE letters ADD COLUMN ${n} ${d}`);
 // Seluruh teks nomor surat bisa diedit, jadi yang harus unik adalah teks nomornya (huruf besar/kecil dianggap sama)
 db.exec("DROP INDEX IF EXISTS letters_jenis_no");

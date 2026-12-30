@@ -267,7 +267,7 @@ const NOCODE = ["IZIN", "KEP", "PGT", "PRIN", "SPR", "KPA", "PPK"];
 const kode = j => NOCODE.includes(j) ? "ST" : j;
 const grup = j => kode(j) === "ST" ? ["ST", ...NOCODE] : [j];
 const inGrup = j => "jenis IN (" + grup(j).map(x => `'${x}'`).join(",") + ")"; // nilai dari daftar tetap
-const fmtNo = (j, n, tgl, klas) => `${klas || NO_PREFIX}/${fmtN(n)}/${NO_UNIT}/${kode(j)}/${tgl.slice(5, 7)}/${tgl.slice(0, 4)}`;
+const fmtNo = (j, n, tgl, klas, kj) => `${klas || NO_PREFIX}/${fmtN(n)}/${NO_UNIT}/${kj || kode(j)}/${tgl.slice(5, 7)}/${tgl.slice(0, 4)}`;
 const usedInMonth = (j, tgl, except = 0) => db.prepare("SELECT COUNT(*) c FROM letters WHERE " + inGrup(j) + " AND substr(tgl, 1, 7) = ? AND id <> ?").get(tgl.slice(0, 7), except).c;
 // Nomor berikutnya = nomor tertinggi pada tahun itu + 1: lanjut terus lintas bulan dan setelah 50, tetapi kembali ke 00001 tiap tahun baru
 const nextNo = (j, th) => db.prepare("SELECT COALESCE(MAX(no_urut), 0) + 1 n FROM letters WHERE " + inGrup(j) + " AND substr(tgl, 1, 4) = ?").get(th).n;
@@ -279,13 +279,15 @@ function numbering(d, ex) {
   const th = d.tgl.slice(0, 4), same = ex && ex.jenis === d.jenis && ex.tgl.slice(0, 4) === th;
   let no, nomor; const manual = 0;
   if (!/^[A-Za-z0-9.\-]{1,30}$/.test(d.klas)) return { error: "Kode klasifikasi hanya boleh huruf, angka, titik, dan strip (maksimal 30).", status: 400 };
+  if (d.kode && !/^[A-Za-z0-9.\-]{1,30}$/.test(d.kode)) return { error: "Kode jenis hanya boleh huruf, angka, titik, dan strip (maksimal 30).", status: 400 };
+  if (!d.kode && ex && ex.jenis === d.jenis) d.kode = ex.kode || ""; // kode manual dipertahankan selama jenisnya sama
   if (d.urut && !(/^\d{1,5}$/.test(d.urut) && Number(d.urut) > 0)) return { error: "Nomor surat harus berupa angka 1 sampai 99999.", status: 400 };
   // Edit tanpa mengubah jenis, bulan, klasifikasi, dan nomor: teks nomor lama dipertahankan
-  if (ex && ex.jenis === d.jenis && ex.tgl.slice(0, 7) === d.tgl.slice(0, 7) && d.klas === (ex.klas || ex.nomor.split("/")[0]) && (!d.urut || Number(d.urut) === ex.no_urut))
+  if (ex && ex.jenis === d.jenis && ex.tgl.slice(0, 7) === d.tgl.slice(0, 7) && d.klas === (ex.klas || ex.nomor.split("/")[0]) && (!d.urut || Number(d.urut) === ex.no_urut) && (!d.kode || d.kode === (ex.kode || ex.nomor.split("/")[3])))
     return { no: ex.no_urut, nomor: ex.nomor, manual: ex.nomor_manual };
   no = d.urut ? Number(d.urut) : same && ex.no_urut ? ex.no_urut : nextNo(d.jenis, th);
   if (no > MAXNO) return { error: "Nomor urut sudah mencapai 99999 untuk jenis surat ini di tahun " + th + ".", status: 409 };
-  nomor = fmtNo(d.jenis, no, d.tgl, d.klas);
+  nomor = fmtNo(d.jenis, no, d.tgl, d.klas, d.kode);
   if (db.prepare("SELECT 1 FROM letters WHERE lower(nomor) = lower(?) AND id <> ?").get(nomor, ex ? ex.id : 0))
     return { error: `Nomor surat ${nomor} sudah dipakai surat lain.`, status: 409 };
   const sameBucket = same && ex.tgl.slice(0, 7) === d.tgl.slice(0, 7);
@@ -296,16 +298,16 @@ function numbering(d, ex) {
 // Samakan format nomor semua surat berjenis dengan format saat ini (termasuk data dari versi lama)
 db.transaction(() => {
   const up = db.prepare("UPDATE letters SET nomor = ? WHERE id = ? AND nomor <> ?");
-  for (const r of db.prepare("SELECT id, jenis, no_urut, tgl, klas FROM letters WHERE jenis IS NOT NULL AND no_urut IS NOT NULL AND nomor_manual = 0").all()) {
-    const n = fmtNo(r.jenis, r.no_urut, r.tgl, r.klas);
+  for (const r of db.prepare("SELECT id, jenis, no_urut, tgl, klas, kode FROM letters WHERE jenis IS NOT NULL AND no_urut IS NOT NULL AND nomor_manual = 0").all()) {
+    const n = fmtNo(r.jenis, r.no_urut, r.tgl, r.klas, r.kode);
     try { up.run(n, r.id, n); } catch { /* bentrok dengan nomor lain: biarkan */ }
   }
 })();
-const SEL = `SELECT l.id, l.folder_id f, l.nomor, l.perihal, l.pengirim, l.tgl, l.catatan cat, l.created_by cb, l.is_public pub, l.jenis jenis, l.no_urut nou, l.nomor_manual nmn, l.klas, l.tujuan,
+const SEL = `SELECT l.id, l.folder_id f, l.nomor, l.perihal, l.pengirim, l.tgl, l.catatan cat, l.created_by cb, l.is_public pub, l.jenis jenis, l.no_urut nou, l.nomor_manual nmn, l.klas, l.kode, l.tujuan,
   a.original_name an, a.size asz, a.mime am, r.receiver penerima, r.received_at diterima
   FROM letters l LEFT JOIN attachments a ON a.letter_id = l.id LEFT JOIN receipts r ON r.letter_id = l.id`;
 const shape = (r, u, to) => ({ id: String(r.id), f: String(r.f), nomor: r.nomor, perihal: r.perihal, pengirim: r.pengirim, tgl: r.tgl, cat: r.cat || "",
-  lamp: r.an ? { name: r.an, size: r.asz, mime: r.am } : null, jenis: r.jenis || "", no: r.nou || null, manual: !!r.nmn, klas: r.klas || r.nomor.split("/")[0], tujuan: r.tujuan || "", pub: !!r.pub, to: to || [], can: isStaff(u) || r.cb === u.id, ttd: !!r.diterima, penerima: r.penerima, diterima: r.diterima });
+  lamp: r.an ? { name: r.an, size: r.asz, mime: r.am } : null, jenis: r.jenis || "", no: r.nou || null, manual: !!r.nmn, klas: r.klas || r.nomor.split("/")[0], tujuan: r.tujuan || "", kode: r.kode || r.nomor.split("/")[3] || "", pub: !!r.pub, to: to || [], can: isStaff(u) || r.cb === u.id, ttd: !!r.diterima, penerima: r.penerima, diterima: r.diterima });
 const one = (id, u) => shape(db.prepare(SEL + " WHERE l.id = ?").get(id), u, recs()[id]);
 // Surat terlihat oleh: admin, pembuat, pengguna tujuan, atau semua pengguna bila is_public = 1
 const VIS = "(? IN ('admin', 'admin2') OR l.is_public = 1 OR l.created_by = ? OR EXISTS (SELECT 1 FROM letter_recipients x WHERE x.letter_id = l.id AND x.user_id = ?))";
@@ -318,7 +320,7 @@ const recs = () => {
 };
 const drop = f => f && fs.rm(f.path, () => {});
 // jenis surat mengikuti folder yang dipilih
-const clean = b => ({ f: Number(b.f), jenis: (db.prepare("SELECT code FROM folders WHERE id = ?").get(Number(b.f)) || {}).code || "", klas: String(b.klas || "").trim() || NO_PREFIX, urut: String(b.urut || "").trim(), tujuan: String(b.tujuan || "").trim().slice(0, 200), perihal: String(b.perihal || "").trim(), pengirim: String(b.pengirim || "").trim(), tgl: String(b.tgl || ""), cat: String(b.cat || "").trim(), });
+const clean = b => ({ f: Number(b.f), jenis: (db.prepare("SELECT code FROM folders WHERE id = ?").get(Number(b.f)) || {}).code || "", klas: String(b.klas || "").trim() || NO_PREFIX, urut: String(b.urut || "").trim(), kode: String(b.kode || "").trim(), tujuan: String(b.tujuan || "").trim().slice(0, 200), perihal: String(b.perihal || "").trim(), pengirim: String(b.pengirim || "").trim(), tgl: String(b.tgl || ""), cat: String(b.cat || "").trim(), });
 const invalid = d => !JENIS[d.jenis] ? "Pilih jenis surat." : (!d.perihal || !d.pengirim || !/^\d{4}-\d{2}-\d{2}$/.test(d.tgl)) ? "Data surat belum lengkap." : !d.tujuan ? "Isi tujuan surat." : null;
 function rmFile(id) {
   const a = db.prepare("SELECT stored_name FROM attachments WHERE letter_id = ?").get(id);
@@ -351,7 +353,7 @@ app.post("/api/letters", up, (q, s) => {
   const nm = numbering(d, null);
   if (nm.error) { drop(q.file); return s.status(nm.status).json({ error: nm.error }); }
   try {
-    const id = db.prepare("INSERT INTO letters(folder_id,nomor,nomor_manual,jenis,no_urut,perihal,pengirim,tgl,catatan,created_by,klas,tujuan) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)").run(d.f, nm.nomor, nm.manual, d.jenis, nm.no, d.perihal, d.pengirim, d.tgl, d.cat, q.user.id, d.klas, d.tujuan).lastInsertRowid;
+    const id = db.prepare("INSERT INTO letters(folder_id,nomor,nomor_manual,jenis,no_urut,perihal,pengirim,tgl,catatan,created_by,klas,tujuan,kode) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)").run(d.f, nm.nomor, nm.manual, d.jenis, nm.no, d.perihal, d.pengirim, d.tgl, d.cat, q.user.id, d.klas, d.tujuan, d.kode || null).lastInsertRowid;
     if (q.file) attach(id, q.file, q.user.id);
     s.json(one(id, q.user));
   } catch (e) { drop(q.file); dupe(e, s); }
@@ -364,7 +366,7 @@ app.put("/api/letters/:id", up, (q, s) => {
   const nm = numbering(d, own);
   if (nm.error) { drop(q.file); return s.status(nm.status).json({ error: nm.error }); }
   try {
-    db.prepare("UPDATE letters SET folder_id=?, nomor=?, nomor_manual=?, jenis=?, no_urut=?, perihal=?, pengirim=?, tgl=?, catatan=?, klas=?, tujuan=? WHERE id=?").run(d.f, nm.nomor, nm.manual, d.jenis, nm.no, d.perihal, d.pengirim, d.tgl, d.cat, d.klas, d.tujuan, id);
+    db.prepare("UPDATE letters SET folder_id=?, nomor=?, nomor_manual=?, jenis=?, no_urut=?, perihal=?, pengirim=?, tgl=?, catatan=?, klas=?, tujuan=?, kode=? WHERE id=?").run(d.f, nm.nomor, nm.manual, d.jenis, nm.no, d.perihal, d.pengirim, d.tgl, d.cat, d.klas, d.tujuan, d.kode || null, id);
     if (q.file) attach(id, q.file, q.user.id);
     s.json(one(id, q.user));
   } catch (e) { drop(q.file); dupe(e, s); }
